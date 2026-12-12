@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Taker</title>
+<style>
+  :root { color-scheme: light; --bg:#eef0ee; --text:#161a18; --dim:#5d6661; --tile:#dce0dd; --shutter:#e5484d; }
+  @media (prefers-color-scheme: dark) {
+    :root { color-scheme: dark; --bg:#101312; --text:#eef2ef; --dim:#939d97; --tile:#1d2220; }
+  }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:system-ui,sans-serif; padding:12px 6px 130px; }
+  #status { margin:0 6px 12px; color:var(--dim); font-size:14px; min-height:20px; }
+  #grid { display:grid; grid-template-columns:repeat(3,1fr); gap:4px; }
+  #grid img { width:100%; aspect-ratio:1; object-fit:cover; display:block; background:var(--tile); border-radius:4px; }
+  #shutter { position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom,0px)); transform:translateX(-50%);
+             width:76px; height:76px; border-radius:50%; background:var(--shutter); border:5px solid var(--bg);
+             box-shadow:0 0 0 3px var(--text); }
+  #shutter:active { transform:translateX(-50%) scale(.92); }
+  #viewer { position:fixed; inset:0; background:#000; display:none; align-items:center; justify-content:center; z-index:10; }
+  #viewer img { max-width:100%; max-height:100%; }
+  #close { position:absolute; top:12px; right:12px; padding:10px 16px; border:0; border-radius:20px; background:#333; color:#fff; font-size:14px; }
+</style>
+</head>
+<body>
+<p id="status" aria-live="polite"></p>
+<div id="grid"></div>
+<button id="shutter" aria-label="Take photo"></button>
+<div id="viewer"><img id="full" alt="Photo"><button id="close">Close</button></div>
+
+<script>
+const API = '/api/hardware/camera';
+const $ = (id) => document.getElementById(id);
+let watch = 0;   // only the latest shutter tap keeps polling
+
+const say = (text) => { $('status').textContent = text; };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const getJSON = async (url) => (await fetch(url, { cache: 'no-store' })).json();
+
+async function loadPhotos() {
+  const { photos } = await getJSON(API + '/photos');
+  const grid = $('grid');
+  grid.innerHTML = '';
+  photos.filter((p) => p.size > 0).forEach((p) => {
+    const img = new Image();
+    img.loading = 'lazy';
+    img.alt = p.name;
+    img.src = p.url;
+    img.onclick = () => { $('full').src = p.url; $('viewer').style.display = 'flex'; };
+    grid.appendChild(img);
+  });
+  return photos;
+}
+
+// The server answers as soon as the camera opens, so wait for the file to appear.
+async function waitForPhoto(name, id) {
+  let lastSize = 0;
+  for (let i = 0; i < 180 && id === watch; i++) {
+    await wait(1000);
+    try {
+      const { photos } = await getJSON(API + '/photos');
+      const photo = photos.find((p) => p.name === name);
+      if (photo && photo.size > 0 && photo.size === lastSize) {   // finished writing
+        await loadPhotos();
+        say('Photo saved');
+        return;
+      }
+      lastSize = photo ? photo.size : 0;
+    } catch (e) { /* try again */ }
+  }
+  if (id === watch) say('No photo saved. Tap the red button to try again.');
+}
+
+$('shutter').onclick = async () => {
+  const id = ++watch;
+  say('Opening camera…');
+  try {
+    const data = await getJSON(API);
+    if (data.error) return say(data.error);
+    if (!data.path) return say('Allow camera access, then tap the button again.');
+    say('Waiting for your photo…');
+    waitForPhoto(data.path.split('/').pop(), id);
+  } catch (e) {
+    say('Could not reach the camera. Try again.');
+  }
+};
+
+$('close').onclick = () => { $('viewer').style.display = 'none'; };
+
+loadPhotos()
+  .then((photos) => say(photos.length ? '' : 'No photos yet. Tap the red button to take one.'))
+  .catch(() => say('Could not load your photos. Close Taker and open it again.'));
+</script>
+</body>
+</html>
